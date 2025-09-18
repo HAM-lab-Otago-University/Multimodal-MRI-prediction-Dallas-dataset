@@ -1,16 +1,13 @@
 # Dallas
 
-```text
-
-
-Overview of the study:
+**Overview of the study**:\
 The present study addresses this gap using longitudinal data from the Dallas Lifespan Brain Study (Park et al., 2024). Participants aged 21 to 90 years underwent repeated MRI scans at five-year intervals, up to three times. We developed machine learning models to predict cognitive functioning using 37 neuroimaging phenotypes across five MRI modalities: task-based functional MRI (task-fMRI), resting and task functional connectivity (FC), structural MRI (sMRI), diffusion‑weighted imaging (DWI), and arterial spin labelling (ASL). Models were initially trained separately on each phenotype, followed by modality-specific and multimodal stacking, to predict out-of-sample hierarchical g-scores (Panizzon et al., 2014), which served as a proxy of individual cognitive functioning. Predicted values from these models were treated as MRI-based markers. From these predictions, we computed two types of markers: a) within-person markers, defined as the deviation of predicted values within individuals across repeats, and b) between-person markers, defined as the mean of predicted values across repeats for each individual.
 
 Our study pursued three primary objectives. First, we aimed to estimate how accurately cognitive functioning can be predicted from MRI-based markers and to compare performance across phenotypes and their stacked combinations. Second, we sought to quantify the extent to which MRI-based markers, both within-person and between-person, derived from various neuroimaging phenotypes accounted for within-person and between-person variation in cognitive functioning, respectively. To achieve this, we employed linear mixed models to decompose within-person from between-person variance of cognitive functioning and assessed how much each MRI-based marker explained each type of variance. Third, acknowledging that cognitive functioning changes with age, we aimed to determine how much of the age-related variance in cognitive performance could be explained by these MRI-based markers; this was addressed using commonality analyses. In summary, although both within-person and between-person MRI-based markers significantly predicted cognitive functioning, between-person markers explained a substantially greater proportion of the variance and accounted for a large share of the age-related variation in cognitive functioning.
 
 
-
-Repository Structure:
+**Repository Structure**:
+```text
 ├── 1. Preprocessing
 │   ├── Features_MRI
 │   │   ├── ASL
