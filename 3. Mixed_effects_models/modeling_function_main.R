@@ -1,5 +1,5 @@
-# ---------- 0.  setup -------------------------------------------------------
-setwd("/your_path/")
+# 0. setup
+setwd("/projects/sciences/psychology/narunpat-lab/Ksenia/Dallas/LMM")
 
 library(tidyverse)
 library(lme4)
@@ -9,82 +9,79 @@ library(r2mlm)
 library(glmm.hp)
 library(purrr)
 
-# ---------- 1.  raw data ----------------------------------------------------
+# 1. raw data
 dataset_LMM_exper <- readr::read_csv("LMM_dataset.csv")
 
-# ---------- 2.  helper to prepare one data set ------------------------------
+# 2. helper to prepare one data set
 prepare_LMM <- function(data, pred_var) {
-  data %>% 
-    select(participant_id, AgeMRI, wave, g_obs, {{ pred_var }}, fold, Sex) %>% 
-    drop_na({{ pred_var }}) %>%                    # drop rows with NA predictor
+  data %>%
+    select(participant_id, AgeMRI, wave, g_obs, {{ pred_var }}, fold, Sex) %>%
+    drop_na({{ pred_var }}) %>%
     mutate(
       participant_id = str_remove(participant_id, "sub-") %>% as_factor(),
       fold           = as_factor(fold),
       Sex            = as_factor(Sex),
-      AgeMRI0        = AgeMRI - min(AgeMRI, na.rm = TRUE)   # centre age
-    ) %>% 
-    group_by(participant_id) %>% 
-    mutate(count_wave = n()) %>% 
-    ungroup() %>% 
-    filter(count_wave >= 2) %>%                    # keep ≥2 waves
+      AgeMRI0        = AgeMRI - min(AgeMRI, na.rm = TRUE)
+    ) %>%
+    group_by(participant_id) %>%
+    mutate(count_wave = n()) %>%
+    ungroup() %>%
+    filter(count_wave >= 2) %>%
     mutate(
       g_obs_z  = as.double(scale(g_obs)),
       g_pred_z = as.double(scale({{ pred_var }}))
-    ) %>% 
-    group_by(participant_id) %>% 
+    ) %>%
+    group_by(participant_id) %>%
     mutate(
-      g_obs_z_mean = mean(g_obs_z,  na.rm = TRUE),
+      g_obs_z_mean  = mean(g_obs_z,  na.rm = TRUE),
       g_pred_z_mean = mean(g_pred_z, na.rm = TRUE)
-    ) %>% 
-    ungroup() %>% 
+    ) %>%
+    ungroup() %>%
     mutate(
       g_obs_z_dev  = g_obs_z  - g_obs_z_mean,
       g_pred_z_dev = g_pred_z - g_pred_z_mean
     )
 }
 
-# ---------- 3.  list of predictors -----------------------------------------
-
+# 3. list of predictors
 predictor_cols <- c(
-  'MRI_CorticalThickness', 'MRI_GMVolume', 'MRI_SurfaceArea',
-  'MRI_SubcorticalVolume', 'MRI_GlobalVariables',
-  'connectivity_resting_state', 'connectivity_task_scenes',
-  'connectivity_task_words', 'fMRI_scenes-all_imag',
-  'fMRI_scenes-remembering', 'fMRI_words-difficulty', 'fMRI_words-task',
-  'ASL_HCP_all_cbf', 'ASL_HCP_gm_cbf', 'ASL_HCP_wm_cbf',
-  'ASL_Tian_all_cbf', 'ASL_Tian_gm_cbf', 'ASL_Tian_wm_cbf',
-  'ASL_Glasser_wm_cbf', 'ASL_Glasser_gm_cbf', 'ASL_Glasser_all_cbf',
-  'DTI_FA', 'DTI_length', 'DTI_MD', 'DTI_slCount', 'DTI_MLength_156p',
-  'DTI_MLength_256p', 'DTI_MLength_456p', 'DTI_MLength_Gordon',
-  'DTI_InvNodeVol_156p', 'DTI_InvNodeVol_256p', 'DTI_InvNodeVol_456p',
-  'DTI_InvNodeVol_Gordon', 'DTI_SIFT_156p', 'DTI_SIFT_256p',
-  'DTI_SIFT_456p', 'DTI_SIFT_Gordon', 'g_pred_stack_MRI', 'g_pred_stack_connec',
-  'g_pred_stack_fMRI', 'g_pred_stack_ASL', 'g_pred_stack_DTI',
-  'g_pred_stack_combined'
+  "MRI_CorticalThickness", "MRI_GMVolume", "MRI_SurfaceArea",
+  "MRI_SubcorticalVolume", "MRI_GlobalVariables",
+  "connectivity_resting_state", "connectivity_task_scenes",
+  "connectivity_task_words", "fMRI_scenes-all_imag",
+  "fMRI_scenes-remembering", "fMRI_words-difficulty", "fMRI_words-task",
+  "ASL_HCP_all_cbf", "ASL_HCP_gm_cbf", "ASL_HCP_wm_cbf",
+  "ASL_Tian_all_cbf", "ASL_Tian_gm_cbf", "ASL_Tian_wm_cbf",
+  "ASL_Glasser_wm_cbf", "ASL_Glasser_gm_cbf", "ASL_Glasser_all_cbf",
+  "DTI_FA", "DTI_length", "DTI_MD", "DTI_slCount", "DTI_MLength_156p",
+  "DTI_MLength_256p", "DTI_MLength_456p", "DTI_MLength_Gordon",
+  "DTI_InvNodeVol_156p", "DTI_InvNodeVol_256p", "DTI_InvNodeVol_456p",
+  "DTI_InvNodeVol_Gordon", "DTI_SIFT_156p", "DTI_SIFT_256p",
+  "DTI_SIFT_456p", "DTI_SIFT_Gordon", "g_pred_stack_MRI", "g_pred_stack_connec",
+  "g_pred_stack_fMRI", "g_pred_stack_ASL", "g_pred_stack_DTI",
+  "g_pred_stack_combined"
 )
 
-# ---------- 4.  build & store all prepared data frames ----------------------
+# 4. build and store prepared data frames
 dfs <- imap(predictor_cols, function(col, idx) {
   df <- prepare_LMM(dataset_LMM_exper, !!sym(col))
-  assign(col, df, envir = .GlobalEnv)   # <<-- make visible for glmm.hp()
+  assign(col, df, envir = .GlobalEnv)
   df
 }) %>% set_names(predictor_cols)
 
-# ---------- 5.  model specifications ---------------------------------------
+# 5. model specifications, random intercepts only
 model_specs <- list(
   age_model = g_obs_z ~ 1 + AgeMRI0 + (1 | participant_id),
-  r_int     = g_obs_z ~ g_pred_z_dev + g_pred_z_mean +
-    (1 + g_pred_z_dev | participant_id),
-  r_int_age = g_obs_z ~ g_pred_z_dev + g_pred_z_mean + AgeMRI0 +
-    (1 + g_pred_z_dev | participant_id)
+  r_int     = g_obs_z ~ g_pred_z_dev + g_pred_z_mean + (1 | participant_id),
+  r_int_age = g_obs_z ~ g_pred_z_dev + g_pred_z_mean + AgeMRI0 + (1 | participant_id)
 )
 
-# ---------- 6.  fit all models ---------------------------------------------
+# 6. fit all models
 all_models <- imap(dfs, function(dat, pred_name) {
   map(model_specs, ~ lmer(.x, data = dat, REML = FALSE))
 })
 
-# ---------- save estimates + std. error ---------------------------------------
+# save estimates and standard errors from the neuroimaging only model
 summary_neuro <- lapply(names(all_models), function(pred) {
   coef_df <- as.data.frame(summary(all_models[[pred]][["r_int"]])$coefficients)
   data.frame(
@@ -99,13 +96,15 @@ summary_neuro <- lapply(names(all_models), function(pred) {
 neuro_est <- bind_rows(summary_neuro)
 print(neuro_est)
 
+# 7. combined HTML tables
+dir.create("tables_combined", showWarnings = TRUE)
 
-# ---------- 7.  combined HTML tables ---------------------------------------
-dir.create("tables_combined", showWarnings = FALSE)
+library(xml2)
+library(rvest)
+library(writexl)   # new
 
 imap(all_models, function(model_list, pred_name) {
   
-  # skip if any model failed
   if (any(vapply(model_list, is.null, logical(1)))) return(invisible())
   
   tab <- sjPlot::tab_model(
@@ -119,16 +118,33 @@ imap(all_models, function(model_list, pred_name) {
     show.re.var = TRUE,
     show.aic    = TRUE,
     show.dev    = TRUE,
-    dv.labels   = c("Age only model", "Neuroimaging only model", "Age + Neuroimaging model"),
+    dv.labels   = c("Age only model",
+                    "Neuroimaging only model",
+                    "Age + Neuroimaging model"),
     file        = NULL,
     use.viewer  = FALSE
   )
   
-  writeLines(tab$page.complete,
-             file.path("tables_combined",
-                       paste0(pred_name, "_3models.html")),
-             useBytes = TRUE)
+  html_file <- file.path("tables_combined",
+                         paste0(pred_name, "_3models.html"))
+  writeLines(tab$page.complete, html_file, useBytes = TRUE)
+  
+  # --- parse HTML into a data frame
+  table_node <- read_html(html_file) |>
+    html_element("table") |>
+    html_table(fill = TRUE)
+  
+  # --- save CSV
+  csv_file <- file.path("tables_combined",
+                        paste0(pred_name, "_3models.csv"))
+  write.csv(table_node, csv_file, row.names = FALSE)
+  
+  # --- save XLSX
+  xlsx_file <- file.path("tables_combined",
+                         paste0(pred_name, "_3models.xlsx"))
+  write_xlsx(table_node, xlsx_file)
 })
+
 
 # ---------- 8.  variance & commonality stats --------------------------------
 dir.create("stats", showWarnings = FALSE)
@@ -190,7 +206,7 @@ r2_long <- imap_dfr(extra_stats, function(res, pred_name) {
     ) %>%
     mutate(predictor = pred_name, .before = 1)
 })
-#readr::write_csv(r2_long, "stats/R2_decomposition_long.csv")
+readr::write_csv(r2_long, "stats/R2_decomposition_long.csv")
 
 
 r2_total_wide <- r2_long %>%
@@ -199,7 +215,7 @@ r2_total_wide <- r2_long %>%
   pivot_wider(names_from = component,
               values_from = value)
 
-#readr::write_csv(r2_total_wide, "stats/R2_decomposition_total.csv")
+readr::write_csv(r2_total_wide, "stats/R2_decomposition_total.csv")
 
 
 # Pull summary table for within and between decomposition
@@ -229,7 +245,7 @@ summary_decomp <- imap_dfr(extra_stats, function(res, predictor) {
 })
 
 print(summary_decomp)
-#readr::write_csv(summary_decomp, "stats/R2_r_int_decompositions.csv")
+readr::write_csv(summary_decomp, "stats/R2_r_int_decompositions.csv")
 
 # within-only wide
 within_wide <- summary_decomp %>%
@@ -238,7 +254,7 @@ within_wide <- summary_decomp %>%
     names_from  = component,
     values_from = within
   )
-#readr::write_csv(within_wide, "stats/within_decomp_wide.csv")
+readr::write_csv(within_wide, "stats/within_decomp_wide.csv")
 
 
 # between-only wide
@@ -248,7 +264,7 @@ between_wide <- summary_decomp %>%
     names_from  = component,
     values_from = between
   )
-#readr::write_csv(between_wide, "stats/between_decomp_wide.csv")
+readr::write_csv(between_wide, "stats/between_decomp_wide.csv")
 
 
 #------------------------------------------------------------------
@@ -294,7 +310,7 @@ summary_tbl <- imap_dfr(extra_stats, function(res, pred_name) {
 })
 
 print(summary_tbl, n = 10)
-#readr::write_csv(summary_tbl, "stats/variance_commonality_summary_fraction.csv")
+readr::write_csv(summary_tbl, "stats/variance_commonality_summary_fraction.csv")
 
 
 
@@ -339,7 +355,7 @@ summary_tbl <- imap_dfr(extra_stats, function(res, pred_name) {
 })
 
 print(summary_tbl, n = 10)
-#readr::write_csv(summary_tbl, "stats/variance_commonality_summary_percent.csv")
+readr::write_csv(summary_tbl, "stats/variance_commonality_summary_percent.csv")
 
 
 #------------------------------------------------------------------
@@ -362,9 +378,9 @@ fix_negatives <- function(x, total = 100) {
 }
 
 summary_tbl_fixed <- summary_tbl %>%
-  rowwise() %>%                                            
+  rowwise() %>%                                            # work row-by-row
   mutate(
-    fixed_vec = list(                                      
+    fixed_vec = list(                                      # a named vector
       setNames(
         fix_negatives(c_across(all_of(frac_cols))),
         frac_cols
@@ -374,15 +390,39 @@ summary_tbl_fixed <- summary_tbl %>%
   mutate(
     across(
       .cols = all_of(frac_cols),
-      .fns  = ~ fixed_vec[[cur_column()]]                  
+      .fns  = ~ fixed_vec[[cur_column()]]                  # look up by name
     )
   ) %>%
-  select(-fixed_vec) %>%                                   
+  select(-fixed_vec) %>%                                   # drop helper
   ungroup()
 
-#readr::write_csv(summary_tbl_fixed, "stats/variance_commonality_summary_percent_fixed.csv")
+readr::write_csv(summary_tbl_fixed, "stats/variance_commonality_summary_percent_fixed.csv")
 
 
+# --- Rescale fractions to marginal R² -----------------------------------
+
+summary_tbl_marginal <- summary_tbl_fixed %>%
+  rowwise() %>%
+  mutate(
+    total_frac = sum(c_across(all_of(frac_cols)), na.rm = TRUE),
+    scale      = ifelse(is.na(marginal_R2) | total_frac == 0,
+                        NA_real_,
+                        marginal_R2 / total_frac)
+  ) %>%
+  mutate(
+    across(
+      .cols = all_of(frac_cols),
+      .fns  = ~ .x * scale
+    )
+  ) %>%
+  select(-total_frac, -scale) %>%    # clean-up helpers
+  ungroup()
+
+# save the table
+readr::write_csv(
+  summary_tbl_marginal,
+  "stats/variance_commonality_summary_percent_marginal.csv"
+)
 
 
 #============================================================================
@@ -414,7 +454,7 @@ r2_plot_data <- r2_total %>%
   )
 
 
-
+library(scales)
 # 3.5 Additional bit: Forest plot ---------------------------------------
 # add CI bounds and sort
 df_long_sorted <- bind_rows(
@@ -451,12 +491,12 @@ forest <- ggplot(df_long_sorted, aes(
   geom_pointrange(position = position_dodge(width = 0.6)) +
   # ---- add the value labels -----------------------------------------------
   geom_text(
-    aes(label = number(est, accuracy = 0.01)),         
-    nudge_y  = 0.4,                                   
-    hjust     = -0.3,                                  
-    vjust     = 0.5,
-    size      = 5,                                   
-    show.legend = FALSE                                
+    aes(label = scales::number(est, accuracy = 0.01)),         # 2 d.p.
+    position   = position_dodge(width = 0.6),
+    hjust      = -0.3,
+    vjust      = 0.5,
+    size       = 5,
+    show.legend = FALSE
   ) +
 
   geom_vline(xintercept = 0, linetype = "dashed") +
@@ -509,14 +549,12 @@ decomp_plot <- ggplot(r2_plot_data, aes(x = predictor, y = value, fill = compone
       f2    = "#80B1D3",
       f1    = "#FB8072",
       m     = "#8DD3C7",
-      v     = "#a096e0",
       resid = "#D9D9D9"
     ),
     labels = c(
       f2    = "Fixed (between-person)",
       f1    = "Fixed (within-person)",
       m     = "Random intercept",
-      v     = "Random slope",
       resid = "Residuals"
     )
   ) +
@@ -535,21 +573,19 @@ decomp_plot <- ggplot(r2_plot_data, aes(x = predictor, y = value, fill = compone
     plot.title      = element_text(hjust = 0.5)
   )
 
-#ggsave("stats/variance_decomposition.png", plot = decomp_plot, width = 15, height = 10, dpi = 300, bg = "white")
+ggsave("stats/variance_decomposition.png", plot = decomp_plot, width = 15, height = 10, dpi = 300, bg = "white")
 
 # 1. within-person and between plots -----------------------------------------------
 
 custom_cols <- c(
   "fixed, within"  = "#FB8072",
-  "slope variation"= "#a096e0",
   "mean variation" = "#8DD3C7",
   "sigma2"         = "#D9D9D9",
-  "fixed, between" = "#80B1D3"    
+  "fixed, between" = "#80B1D3"
 )
 
 custom_labels <- c(
   "fixed, within"  = "Fixed effect (within-person)",
-  "slope variation"= "Random slope",
   "mean variation" = "Random intercept",
   "sigma2"         = "Residuals",
   "fixed, between" = "Fixed effect (between-person)"
@@ -562,73 +598,42 @@ within_long <- within_wide %>%
     names_to  = "component",
     values_to = "value"
   ) %>%
-  filter(!is.na(value))
-
-within_long <- within_long %>%
+  filter(!is.na(value)) %>%
+  filter(component != "slope variation") %>%           # drop slopes
   mutate(
     component = factor(
       component,
-      levels = c("sigma2", "slope variation", "fixed, within")
+      levels = c("sigma2", "fixed, within")            # order in stack
     )
   )
 
-# label positions:
+# label positions for the fixed within bar only
 label_positions_within <- within_long %>%
-  group_by(predictor) %>%
-  mutate(cum = cumsum(value)) %>%    # residual → slope → fixed
-  ungroup() %>%
-  filter(component %in% c("fixed, within", "slope variation")) %>%
+  filter(component == "fixed, within") %>%
   mutate(
-    # fixed stays at 0, slope sits at end of purple bar
-    label_x = case_when(
-      component == "fixed, within"  ~ 0,
-      component == "slope variation" ~ cum
-    ),
-    # align fixed right into margin, slope left flush but nudge right
-    hjust = if_else(component == "fixed, within", 1, 0),
-    nudge = if_else(component == "fixed, within", -0.02, 0.02)
+    label_x = 0,
+    hjust   = 1,
+    nudge   = 0
   )
 
-# Build the within‐person plot:
 within_plot <- ggplot(within_long, aes(x = predictor, y = value, fill = component)) +
   geom_col() +
-  
   geom_text(
     data = label_positions_within,
-    aes(
-      y     = label_x,
-      label = scales::percent(value, accuracy = 0.1),
-      hjust = hjust
-    ),
+    aes(y = label_x, label = scales::percent(value, accuracy = 0.1), hjust = hjust),
     nudge_y = label_positions_within$nudge,
-    size     = 5,
-    colour   = "black"
+    size = 5,
+    colour = "black"
   ) +
-  
   coord_flip() +
-  
-  scale_fill_manual(
-    values = custom_cols,
-    labels = custom_labels,
-    name   = "Component"
-  ) +
-  
-  # add 5% on both sides so that rightwards nudged labels aren’t clipped
+  scale_fill_manual(values = custom_cols, labels = custom_labels, name = "Component") +
   scale_y_continuous(expand = expansion(add = c(0.05, 0.05))) +
-  
-  labs(
-    title = "Within-person",
-    x     = "Predictor",
-    y     = NULL
-  ) +
-  
+  labs(title = "Within-person", x = "Predictor", y = NULL) +
   theme_minimal(base_size = 12) +
-  theme(
-    legend.position = "bottom",
-    plot.title      = element_text(hjust = 0.5)
-  )
+  theme(legend.position = "bottom", plot.title = element_text(hjust = 0.5))
 
 print(within_plot)
+
 
 # 2. between-person plot -----------------------------------------------
 between_long <- between_wide %>%
@@ -754,4 +759,69 @@ print(combined)
 
 ggsave("stats/decomposition_combined.png", plot = combined, width = 20, height = 13, dpi = 300, bg = "white")
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# extra figure
+# library(tidytext)  # for reorder_within()
+# 
+# # 1. Filter only the desired components and rename them ---------------------
+# r2_facet_data <- r2_long %>%
+#   filter(level == "total", component %in% c("v", "m", "f1", "f2")) %>%
+#   mutate(component = recode(component,
+#                             f1 = "Fixed (within-person)",
+#                             f2 = "Fixed (between-person)",
+#                             m  = "Random intercept",
+#                             v  = "Random slope"))
+# 
+# # 2. Use reorder_within() to sort separately within each facet -------------
+# r2_facet_data <- r2_facet_data %>%
+#   mutate(predictor = reorder_within(predictor, value, component))
+# 
+# # 3. Plot faceted bar chart ------------------------------------------------
+# facet_plot <- ggplot(r2_facet_data, aes(x = predictor, y = value)) +
+#   geom_col(fill = "#69b3a2") +
+#   facet_wrap(~component, scales = "free_y") +
+#   scale_x_reordered() +
+#   coord_flip() +
+#   labs(
+#     title = "Component-wise R² across predictors",
+#     x = "Predictor (sorted within facet)",
+#     y = "R²"
+#   ) +
+#   theme_minimal(base_size = 12)
+# 
+# ggsave("stats/variance_decomposition_extra.png", plot = facet_plot, width = 15, height = 10, dpi = 300, bg = "white")
+
+
+#---------------------------------------------------------------------------- 
+# Plot Commonality
+#----------------------------------------------------------------------------
+
+  
+  # # Region fill colours (same as before)
+  # region_cols <- c(
+  #   "unique dev"         = "#F4A6A6",
+  #   "unique mean"        = "#A6C8F4",
+  #   "unique age"         = "#FFF4A6",
+  #   "dev ∩ mean"         = "#D1A6F4",
+  #   "dev ∩ age"          = "#F8C594",
+  #   "mean ∩ age"         = "#B4E6B3",
+  #   "dev ∩ mean ∩ age"   = "#836953"
+  # )
+  
 
