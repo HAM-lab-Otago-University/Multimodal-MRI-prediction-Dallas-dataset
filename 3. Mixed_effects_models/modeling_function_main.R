@@ -1,5 +1,4 @@
 # 0. setup
-setwd("/projects/sciences/psychology/narunpat-lab/Ksenia/Dallas/LMM")
 
 library(tidyverse)
 library(lme4)
@@ -12,32 +11,78 @@ library(purrr)
 # 1. raw data
 dataset_LMM_exper <- readr::read_csv("LMM_dataset.csv")
 
-# 2. helper to prepare one data set
+
+# ICC
+library(stringr)
+
+# prepare data for ICC of observed g
+dat_icc_g <- dataset_LMM_exper %>%
+  select(participant_id, wave, g_obs) %>%
+  drop_na(g_obs) %>%
+  mutate(
+    participant_id = str_remove(participant_id, "sub-") %>% as_factor()
+  ) %>%
+  group_by(participant_id) %>%
+  filter(n() >= 2) %>%   # keep only people with at least 2 waves
+  ungroup()
+
+# null random intercept model
+mod_icc_g <- lmer(
+  g_obs ~ 1 + (1 | participant_id),
+  data = dat_icc_g,
+  REML = TRUE
+)
+
+vc <- as.data.frame(VarCorr(mod_icc_g))
+tau00  <- vc$vcov[vc$grp == "participant_id"]  # between person variance
+sigma2 <- vc$vcov[vc$grp == "Residual"]        # within person variance
+
+ICC_g_obs <- tau00 / (tau00 + sigma2)
+# ICC_g_obs = 0.8815911
+# The intraclass correlation coefficient for the cognitive factor scores was 0.88, 
+# indicating that approximately 88 percent of the variance in observed g was 
+# between-individuals and 12 percent was within-individuals over time.
+
+# performance check
+library(performance)
+
+icc_perf <- performance::icc(mod_icc_g)
+icc_perf
+
+
+# 2. helper to prepare a dataset
 prepare_LMM <- function(data, pred_var) {
   data %>%
-    select(participant_id, AgeMRI, wave, g_obs, {{ pred_var }}, fold, Sex) %>%
-    drop_na({{ pred_var }}) %>%
-    mutate(
-      participant_id = str_remove(participant_id, "sub-") %>% as_factor(),
-      fold           = as_factor(fold),
-      Sex            = as_factor(Sex),
-      AgeMRI0        = AgeMRI - min(AgeMRI, na.rm = TRUE)
+    dplyr::select(participant_id, AgeMRI, wave, g_obs, {{ pred_var }}, fold, Sex) %>%
+    tidyr::drop_na({{ pred_var }}) %>%
+    dplyr::mutate(
+      participant_id = stringr::str_remove(participant_id, "sub-") %>%
+        forcats::as_factor(),
+      fold           = forcats::as_factor(fold),
+      Sex            = forcats::as_factor(Sex),
+      # changed min to mean
+      AgeMRI0        = AgeMRI - mean(AgeMRI, na.rm = TRUE)
     ) %>%
-    group_by(participant_id) %>%
-    mutate(count_wave = n()) %>%
-    ungroup() %>%
-    filter(count_wave >= 2) %>%
-    mutate(
+    dplyr::group_by(participant_id) %>%
+    dplyr::mutate(
+      count_wave   = dplyr::n(),
+      AgeMRI0_mean = mean(AgeMRI0, na.rm = TRUE),
+      AgeMRI0_dev  = AgeMRI0 - AgeMRI0_mean,
+      AgeMRI0_prod = AgeMRI0_dev * AgeMRI0_mean
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::filter(count_wave >= 2) %>%
+    dplyr::mutate(
       g_obs_z  = as.double(scale(g_obs)),
       g_pred_z = as.double(scale({{ pred_var }}))
     ) %>%
-    group_by(participant_id) %>%
-    mutate(
+    dplyr::group_by(participant_id) %>%
+    dplyr::mutate(
       g_obs_z_mean  = mean(g_obs_z,  na.rm = TRUE),
       g_pred_z_mean = mean(g_pred_z, na.rm = TRUE)
     ) %>%
-    ungroup() %>%
-    mutate(
+    dplyr::ungroup() %>%
+    dplyr::mutate(
       g_obs_z_dev  = g_obs_z  - g_obs_z_mean,
       g_pred_z_dev = g_pred_z - g_pred_z_mean
     )
@@ -69,17 +114,209 @@ dfs <- imap(predictor_cols, function(col, idx) {
   df
 }) %>% set_names(predictor_cols)
 
-# 5. model specifications, random intercepts only
-model_specs <- list(
-  age_model = g_obs_z ~ 1 + AgeMRI0 + (1 | participant_id),
-  r_int     = g_obs_z ~ g_pred_z_dev + g_pred_z_mean + (1 | participant_id),
-  r_int_age = g_obs_z ~ g_pred_z_dev + g_pred_z_mean + AgeMRI0 + (1 | participant_id)
+
+icc_results <- imap_dfr(dfs, function(dat, df_name) {
+  
+  # Skip data frames that do not have the needed columns
+  if (!all(c("participant_id", "g_pred_z") %in% names(dat))) {
+    return(tibble(
+      dataset      = df_name,
+      ICC_adjusted = NA_real_
+    ))
+  }
+  
+  # Null random intercept model
+  mod_icc_g <- suppressWarnings(
+    lmer(
+      g_pred_z ~ 1 + (1 | participant_id),
+      data = dat,
+      REML = TRUE
+    )
+  )
+  
+  # Compute ICC
+  icc_val <- tryCatch({
+    icc_obj <- suppressWarnings(performance::icc(mod_icc_g))
+    
+    if (is.numeric(icc_obj)) {
+      # covers cases like icc_obj == NA or numeric vector
+      as.numeric(icc_obj[1])
+    } else if (is.data.frame(icc_obj) && "ICC_adjusted" %in% names(icc_obj)) {
+      as.numeric(icc_obj$ICC_adjusted[1])
+    } else if (is.list(icc_obj) && !is.null(icc_obj$ICC_adjusted)) {
+      as.numeric(icc_obj$ICC_adjusted[1])
+    } else {
+      NA_real_
+    }
+  },
+  error = function(e) NA_real_
+  )
+  
+  tibble(
+    dataset      = df_name,
+    ICC_adjusted = icc_val
+  )
+})
+
+icc_results
+
+dir.create("stats_age", showWarnings = TRUE)
+
+write.csv(icc_results, "stats_age/icc_results.csv", row.names = FALSE)
+
+# Age models comparison
+model_age_specs <- list(
+  age_model_1 = g_obs_z ~ AgeMRI0_dev + AgeMRI0_mean + (1 | participant_id),
+  age_model_2 = g_obs_z ~ AgeMRI0_dev * AgeMRI0_mean + (1 | participant_id)
 )
+
+
+#  fit age models on g_pred_stack_combined
+age_models <- purrr::map(
+  model_age_specs,
+  ~ lmer(.x, data = g_pred_stack_combined, REML = FALSE)
+)
+
+
+anova(age_models$age_model_1,age_models$age_model_2)
+
+# 2. Calculate the mean and standard deviation of the moderator
+mod_mean <- mean(g_pred_stack_combined$AgeMRI0_mean)
+mod_sd <- sd(g_pred_stack_combined$AgeMRI0_mean)
+
+library(interactions)
+
+interact_plot(
+  model = age_models[["age_model_2"]],
+  pred  = AgeMRI0_dev,
+  modx  = AgeMRI0_mean,
+  # Define the specific values for the moderator (+/- 2 SD)
+  modx.values = c(mod_mean - 2 * mod_sd, mod_mean, mod_mean + 2 * mod_sd),
+  # Optional: Update labels to reflect 2 SD
+  modx.labels = c("-2 SD", "Mean", "+2 SD"),
+  #modx.values = "terciles",
+  #modx.values = modx_vals,
+  interval = TRUE
+)
+
+interact_plot(
+  model = age_models[["age_model_2"]],
+  pred  = AgeMRI0_dev,
+  modx  = AgeMRI0_mean,
+  # Define the specific values for the moderator (+/- 2 SD)
+  modx.values = c(min(g_pred_stack_combined$AgeMRI0_mean) , mod_mean, max(g_pred_stack_combined$AgeMRI0_mean)),
+  # Optional: Update labels to reflect 2 SD
+  modx.labels = c("min", "Mean", "max"),
+  #modx.values = "terciles",
+  #modx.values = modx_vals,
+  interval = TRUE
+)
+
+
+library(dplyr)
+library(ggplot2)
+library(lme4)
+
+
+# figure version 3
+
+m <- age_models[["age_model_2"]]
+
+df <- g_pred_stack_combined %>%
+  mutate(
+    pred_ind = predict(m, newdata = ., re.form = NULL)
+  )
+
+# 6 quantiles of the
+#    continuous moderator distribution (1th, 25rd, 50st, 75th, 99th percentiles).
+mod_vals <- as.numeric(quantile(df$AgeMRI0_mean, probs = c(.01,.25,.50,.75,.99), na.rm = TRUE))
+1
+grid <- tidyr::expand_grid(
+  AgeMRI0_dev  = seq(min(df$AgeMRI0_dev, na.rm = TRUE),
+                     max(df$AgeMRI0_dev, na.rm = TRUE),
+                     length.out = 200),
+  AgeMRI0_mean = mod_vals
+) %>%
+  mutate(
+    pred_proto = predict(m, newdata = ., re.form = NA),
+    mod_id     = factor(AgeMRI0_mean, levels = mod_vals)
+  )
+
+p <- ggplot(df, aes(x = AgeMRI0_dev)) +
+  geom_line(aes(y = pred_ind, group = participant_id, colour = AgeMRI0_mean), alpha = 0.2) +
+  geom_line(data = grid,
+            aes(y = pred_proto, group = mod_id, colour = AgeMRI0_mean),
+            linewidth = 1.4) +
+  scale_colour_gradient(name = "AgeMRI0_mean") +
+  labs(x = "AgeMRI0_dev", y = "Predicted outcome")
+
+ggsave(
+  filename = "age_inter_model.svg",
+  plot = p,
+  device = svglite::svglite,
+  width = 8,
+  height = 2,
+  units = "in"
+)
+
+dir.create("tables_combined_age_interact", showWarnings = TRUE)
+
+library(xml2)
+library(rvest)
+library(writexl)
+library(purrr)
+
+tab <- sjPlot::tab_model(
+  age_models$age_model_1,
+  age_models$age_model_2,
+  digits      = 4,
+  p.style     = "numeric",
+  show.ci     = FALSE,
+  show.se     = TRUE,
+  show.df     = TRUE,
+  show.re.var = TRUE,
+  show.aic    = TRUE,
+  show.dev    = TRUE,
+  dv.labels   = c("Age model main effects",
+                  "Age model interaction effects"),
+  file        = NULL,
+  use.viewer  = FALSE
+)
+
+html_file <- file.path("tables_combined_age_interact", "age_models_2models.html")
+writeLines(tab$page.complete, html_file, useBytes = TRUE)
+
+table_node <- read_html(html_file) |>
+  html_element("table") |>
+  html_table(fill = TRUE)
+
+# --- save CSV
+csv_file <- file.path("tables_combined_age_interact", "age_models_2models.csv")
+write.csv(table_node, csv_file, row.names = FALSE)
+
+# --- save XLSX
+xlsx_file <- file.path("tables_combined_age_interact", "age_models_2models.xlsx")
+write_xlsx(table_node, xlsx_file)
+
+
+
+# 5. model specifications
+
+model_specs <- list(
+  age_model = g_obs_z ~ AgeMRI0_dev + AgeMRI0_mean + AgeMRI0_prod + (1 | participant_id),
+  r_int     = g_obs_z ~ g_pred_z_dev + g_pred_z_mean + (1 | participant_id),
+  r_int_age = g_obs_z ~ g_pred_z_dev + g_pred_z_mean + AgeMRI0_dev + AgeMRI0_mean + AgeMRI0_prod + (1 | participant_id)
+)
+
+
+
+
 
 # 6. fit all models
 all_models <- imap(dfs, function(dat, pred_name) {
   map(model_specs, ~ lmer(.x, data = dat, REML = FALSE))
 })
+
 
 # save estimates and standard errors from the neuroimaging only model
 summary_neuro <- lapply(names(all_models), function(pred) {
@@ -95,22 +332,24 @@ summary_neuro <- lapply(names(all_models), function(pred) {
 })
 neuro_est <- bind_rows(summary_neuro)
 print(neuro_est)
+# 
 
 # 7. combined HTML tables
-dir.create("tables_combined", showWarnings = TRUE)
+#dir.create("tables_combined_age_interact", showWarnings = TRUE)
 
 library(xml2)
 library(rvest)
 library(writexl)   # new
 
 imap(all_models, function(model_list, pred_name) {
-  
+
   if (any(vapply(model_list, is.null, logical(1)))) return(invisible())
-  
+
   tab <- sjPlot::tab_model(
     model_list$age_model,
     model_list$r_int,
     model_list$r_int_age,
+    digits      = 4,
     p.style     = "numeric",
     show.ci     = FALSE,
     show.se     = TRUE,
@@ -124,30 +363,30 @@ imap(all_models, function(model_list, pred_name) {
     file        = NULL,
     use.viewer  = FALSE
   )
-  
-  html_file <- file.path("tables_combined",
+
+  html_file <- file.path("tables_combined_age_interact",
                          paste0(pred_name, "_3models.html"))
   writeLines(tab$page.complete, html_file, useBytes = TRUE)
-  
+
   # --- parse HTML into a data frame
   table_node <- read_html(html_file) |>
     html_element("table") |>
     html_table(fill = TRUE)
-  
+
   # --- save CSV
-  csv_file <- file.path("tables_combined",
+  csv_file <- file.path("tables_combined_age_interact",
                         paste0(pred_name, "_3models.csv"))
   write.csv(table_node, csv_file, row.names = FALSE)
-  
+
   # --- save XLSX
-  xlsx_file <- file.path("tables_combined",
+  xlsx_file <- file.path("tables_combined_age_interact",
                          paste0(pred_name, "_3models.xlsx"))
   write_xlsx(table_node, xlsx_file)
 })
 
 
 # ---------- 8.  variance & commonality stats --------------------------------
-dir.create("stats", showWarnings = FALSE)
+dir.create("stats_age_interact", showWarnings = FALSE)
 
 safe_r2 <- purrr::safely(r2mlm::r2mlm)
 
@@ -206,7 +445,7 @@ r2_long <- imap_dfr(extra_stats, function(res, pred_name) {
     ) %>%
     mutate(predictor = pred_name, .before = 1)
 })
-readr::write_csv(r2_long, "stats/R2_decomposition_long.csv")
+readr::write_csv(r2_long, "stats_age_interact/R2_decomposition_long.csv")
 
 
 r2_total_wide <- r2_long %>%
@@ -215,7 +454,7 @@ r2_total_wide <- r2_long %>%
   pivot_wider(names_from = component,
               values_from = value)
 
-readr::write_csv(r2_total_wide, "stats/R2_decomposition_total.csv")
+readr::write_csv(r2_total_wide, "stats_age_interact/R2_decomposition_total.csv")
 
 
 # Pull summary table for within and between decomposition
@@ -245,7 +484,7 @@ summary_decomp <- imap_dfr(extra_stats, function(res, predictor) {
 })
 
 print(summary_decomp)
-readr::write_csv(summary_decomp, "stats/R2_r_int_decompositions.csv")
+readr::write_csv(summary_decomp, "stats_age_interact/R2_r_int_decompositions.csv")
 
 # within-only wide
 within_wide <- summary_decomp %>%
@@ -254,7 +493,7 @@ within_wide <- summary_decomp %>%
     names_from  = component,
     values_from = within
   )
-readr::write_csv(within_wide, "stats/within_decomp_wide.csv")
+readr::write_csv(within_wide, "stats_age_interact/within_decomp_wide.csv")
 
 
 # between-only wide
@@ -264,98 +503,47 @@ between_wide <- summary_decomp %>%
     names_from  = component,
     values_from = between
   )
-readr::write_csv(between_wide, "stats/between_decomp_wide.csv")
+readr::write_csv(between_wide, "stats_age_interact/between_decomp_wide.csv")
 
 
 #------------------------------------------------------------------
 # Pull summary table for commonality analysis ---------------------
 #------------------------------------------------------------------
 
-#Pull Fractions
-get_fraction <- function(cf, pattern) {
-  v <- cf %>%
-    mutate(term = str_trim(term)) %>%          # trim excess spaces
-    filter(str_detect(term, regex(pattern, ignore_case = TRUE))) %>%
-    pull(Fractions)
-  if (length(v) == 0) NA else v
-}
-
-summary_tbl <- imap_dfr(extra_stats, function(res, pred_name) {
+commonality_long <- imap_dfr(extra_stats, function(x, pred) {
+  ca <- x$commonality$commonality.analysis
   
-  # R² numbers (or NA if commonality failed)
-  R2m <- res$commonality$r.squaredGLMM[1, "R2m"] %||% NA
-  R2c <- res$commonality$r.squaredGLMM[1, "R2c"] %||% NA
+  df <- as.data.frame(ca, check.names = FALSE) %>%
+    rownames_to_column("term") %>%
+    as_tibble() %>%
+    mutate(
+      predictor = pred,
+      term = trimws(term)
+    )
   
-  # commonality table -> tibble
-  cf <- res$commonality$commonality.analysis
-  cf <- if (is.null(cf)) tibble(term = character(), Fractions = numeric())
-  else rownames_to_column(as.data.frame(cf), var = "term") %>% as_tibble()
-  
-  tibble(
-    predictor              = pred_name,
-    marginal_R2            = R2m,
-    conditional_R2         = R2c,
-    uniq_dev               = get_fraction(cf, "Unique to g_pred_z_dev"),
-    uniq_mean              = get_fraction(cf, "Unique to g_pred_z_mean"),
-    uniq_age               = get_fraction(cf, "Unique to AgeMRI0"),
-    # two-way commons
-    common_dev_mean        = get_fraction(cf, "Common to g_pred_z_dev, and g_pred_z_mean"),
-    common_dev_age         = get_fraction(cf, "Common to g_pred_z_dev, and AgeMRI0"),
-    common_mean_age        = get_fraction(cf, "Common to g_pred_z_mean, and AgeMRI0"),
-    # three-way
-    common_dev_mean_age    = get_fraction(cf,
-                                          "Common to g_pred_z_dev, g_pred_z_mean, and AgeMRI0"),
-    total_commonality      = get_fraction(cf, "^Total$")
-  )
+  # pick the percent column (whatever it is called) as "Percent"
+  pct_col <- setdiff(names(df), c("predictor", "term", "Fractions"))[1]
+  df %>%
+    transmute(
+      predictor,
+      term,
+      Fractions = as.numeric(Fractions),
+      Percent   = as.numeric(.data[[pct_col]])
+    )
 })
 
-print(summary_tbl, n = 10)
-readr::write_csv(summary_tbl, "stats/variance_commonality_summary_fraction.csv")
+fractions_wide <- commonality_long %>%
+  select(predictor, term, Fractions) %>%
+  pivot_wider(names_from = term, values_from = Fractions)
 
+percent_wide <- commonality_long %>%
+  select(predictor, term, Percent) %>%
+  pivot_wider(names_from = term, values_from = Percent)
+dir.create("stats_age_interact", showWarnings = FALSE, recursive = TRUE)
 
+write_csv(fractions_wide, "stats_age_interact/commonality_fractions.csv")
+write_csv(percent_wide,   "stats_age_interact/commonality_percent.csv")
 
-
-#Pull Percentage
-get_percent <- function(cf, pattern) {
-  if (is.null(cf)) return(NA_real_)
-  
-  # turn matrix into tidy tibble
-  cf <- rownames_to_column(as.data.frame(cf), var = "term") %>%
-    as_tibble() %>% 
-    mutate(term = str_trim(term))
-  
-  # locate the percent column automatically
-  pct_col <- setdiff(names(cf), c("term", "Fractions"))[1]
-  
-  v <- cf %>%
-    filter(str_detect(term, regex(pattern, ignore_case = TRUE))) %>%
-    pull(all_of(pct_col))
-  
-  if (length(v) == 0) NA_real_ else v
-}
-
-summary_tbl <- imap_dfr(extra_stats, function(res, pred_name) {
-  
-  cf <- res$commonality$commonality.analysis
-  
-  tibble(
-    predictor          = pred_name,
-    marginal_R2        = res$commonality$r.squaredGLMM[1, "R2m"] * 100,
-    conditional_R2     = res$commonality$r.squaredGLMM[1, "R2c"] * 100,
-    uniq_dev           = get_percent(cf, "Unique to g_pred_z_dev"),
-    uniq_mean          = get_percent(cf, "Unique to g_pred_z_mean"),
-    uniq_age           = get_percent(cf, "Unique to AgeMRI0"),
-    common_dev_mean    = get_percent(cf, "Common to g_pred_z_dev, and g_pred_z_mean"),
-    common_dev_age     = get_percent(cf, "Common to g_pred_z_dev, and AgeMRI0"),
-    common_mean_age    = get_percent(cf, "Common to g_pred_z_mean, and AgeMRI0"),
-    common_dev_mean_age= get_percent(cf,
-                                     "Common to g_pred_z_dev, g_pred_z_mean, and AgeMRI0"),
-    total_commonality  = get_percent(cf, "^Total$")
-  )
-})
-
-print(summary_tbl, n = 10)
-readr::write_csv(summary_tbl, "stats/variance_commonality_summary_percent.csv")
 
 
 #------------------------------------------------------------------
@@ -363,66 +551,65 @@ readr::write_csv(summary_tbl, "stats/variance_commonality_summary_percent.csv")
 # In commonality analysis, negative values can occur due to sampling noise or multicollinearity 
 #------------------------------------------------------------------
 
-# define which columns are part of the total breakdown
-frac_cols <- c("uniq_dev", "uniq_mean", "uniq_age",
-               "common_dev_mean", "common_dev_age",
-               "common_mean_age", "common_dev_mean_age")
 
+# Get Total fractions per predictor and fail loudly if missing
+totals <- commonality_long %>%
+  group_by(predictor) %>%
+  summarise(total_frac = Fractions[term == "Total"][1], .groups = "drop")
 
-# function: zero out negatives, rescale to sum to original total
-fix_negatives <- function(x, total = 100) {
-  x[x < 0] <- 0               # 1) replace all negative values with 0
-  s <- sum(x, na.rm = TRUE)   # 2) sum remaining (positive) values
-  if (s == 0) return(x)       # 3) avoid divide-by-zero if all values were zero
-  x * total / s               # 4) rescale the new values to sum to 100%
+missing_total <- totals %>%
+  filter(is.na(total_frac)) %>%
+  pull(predictor)
+
+if (length(missing_total) > 0) {
+  stop(
+    "Missing 'Total' row for these predictors: ",
+    paste(missing_total, collapse = ", ")
+  )
 }
 
-summary_tbl_fixed <- summary_tbl %>%
-  rowwise() %>%                                            # work row-by-row
+# Clamp negatives then rescale within each predictor
+commonality_long_fixed <- commonality_long %>%
+  left_join(totals, by = "predictor") %>%
+  group_by(predictor) %>%
   mutate(
-    fixed_vec = list(                                      # a named vector
-      setNames(
-        fix_negatives(c_across(all_of(frac_cols))),
-        frac_cols
-      )
+    Fractions_fix = ifelse(term == "Total", total_frac, pmax(Fractions, 0)),
+    Percent_fix   = ifelse(term == "Total", 100,       pmax(Percent,   0)),
+    
+    frac_sum = sum(Fractions_fix[term != "Total"], na.rm = TRUE),
+    Fractions_fix = ifelse(
+      term == "Total",
+      total_frac,
+      ifelse(frac_sum == 0, 0, Fractions_fix * total_frac / frac_sum)
+    ),
+    
+    pct_sum = sum(Percent_fix[term != "Total"], na.rm = TRUE),
+    Percent_fix = ifelse(
+      term == "Total",
+      100,
+      ifelse(pct_sum == 0, 0, Percent_fix * 100 / pct_sum)
     )
   ) %>%
+  ungroup() %>%
+  select(predictor, term, Fractions_fix, Percent_fix)
+
+commonality_long_fixed <- commonality_long_fixed %>%
   mutate(
-    across(
-      .cols = all_of(frac_cols),
-      .fns  = ~ fixed_vec[[cur_column()]]                  # look up by name
-    )
-  ) %>%
-  select(-fixed_vec) %>%                                   # drop helper
-  ungroup()
+    Fractions_fix = round(Fractions_fix * 100, 2),
+    Percent_fix   = round(Percent_fix, 2)
+  )
 
-readr::write_csv(summary_tbl_fixed, "stats/variance_commonality_summary_percent_fixed.csv")
+# Wide tables and save
+fractions_wide_fixed <- commonality_long_fixed %>%
+  select(predictor, term, Fractions_fix) %>%
+  pivot_wider(names_from = term, values_from = Fractions_fix)
 
+percent_wide_fixed <- commonality_long_fixed %>%
+  select(predictor, term, Percent_fix) %>%
+  pivot_wider(names_from = term, values_from = Percent_fix)
 
-# --- Rescale fractions to marginal R² -----------------------------------
-
-summary_tbl_marginal <- summary_tbl_fixed %>%
-  rowwise() %>%
-  mutate(
-    total_frac = sum(c_across(all_of(frac_cols)), na.rm = TRUE),
-    scale      = ifelse(is.na(marginal_R2) | total_frac == 0,
-                        NA_real_,
-                        marginal_R2 / total_frac)
-  ) %>%
-  mutate(
-    across(
-      .cols = all_of(frac_cols),
-      .fns  = ~ .x * scale
-    )
-  ) %>%
-  select(-total_frac, -scale) %>%    # clean-up helpers
-  ungroup()
-
-# save the table
-readr::write_csv(
-  summary_tbl_marginal,
-  "stats/variance_commonality_summary_percent_marginal.csv"
-)
+write_csv(fractions_wide_fixed, "stats_age_interact/commonality_fractions_fixed.csv")
+write_csv(percent_wide_fixed,   "stats_age_interact/commonality_percent_fixed.csv")
 
 
 #============================================================================
@@ -743,21 +930,44 @@ between_clean <- between_clean +
   theme(plot.margin = unit(c(5, 2, 5, 5), "pt"))
 
 # 4. stitch them side by side, collecting only the first legend
-combined <- total_plot + within_clean + between_clean + forest_clean +
+# combined <- total_plot + within_clean + between_clean + forest_clean +
+#   plot_layout(
+#     ncol   = 4,
+#     widths = c(1, 0.5, 0.5, 0.9),   # <- 0.5 + 0.5 gives equal thin columns
+#     guides = "collect"
+#   ) &
+#   theme(legend.position = "bottom", 
+#         legend.title      = element_text(size = 18),   # title text
+#         legend.text       = element_text(size = 15),    # label text
+#         plot.title = element_text(size = 28)
+#         )
+
+
+
+combined <- (total_plot + within_clean + between_clean + forest_clean) +
   plot_layout(
     ncol   = 4,
-    widths = c(1, 0.5, 0.5, 0.9),   # <- 0.5 + 0.5 gives equal thin columns
+    widths = c(1, 0.5, 0.5, 0.9),
     guides = "collect"
-  ) &
-  theme(legend.position = "bottom", 
-        legend.title      = element_text(size = 18),   # title text
-        legend.text       = element_text(size = 15),    # label text
-        plot.title = element_text(size = 28)
-        )
+  ) +
+  plot_annotation(
+    theme = theme(
+      legend.position = "bottom",
+      legend.title    = element_text(size = 18),
+      legend.text     = element_text(size = 15),
+      plot.title      = element_text(size = 28)
+    )
+  )
 
 print(combined)
 
 ggsave("stats/decomposition_combined.png", plot = combined, width = 20, height = 13, dpi = 300, bg = "white")
+
+
+
+
+
+
 
 
 
